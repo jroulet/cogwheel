@@ -602,8 +602,8 @@ class EventData(utils.JSONMixin):
 
         return self.reinstantiate(strain=filled_strain)
 
-    def suggest_inpaint_times(self, nfft=64, noverlap=None, vmax=20.,
-                              exclude=(-0.5, 0.1), power_drop=10.0,
+    def suggest_inpaint_times(self, nfft=64, noverlap=None, vmax=25.,
+                              exclude=(-2, 0.1), power_drop=10.0,
                               plot=True):
         """
         Identify time intervals to inpaint in each detector.
