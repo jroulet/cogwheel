@@ -428,10 +428,9 @@ class EventData(utils.JSONMixin):
         f_sampling = 2 * self.fbounds[1]
 
         norm = plt.Normalize(0, vmax)
-        fig, axes = plt.subplots(len(self.detector_names),
-                                 sharex=True, sharey=True,
-                                 gridspec_kw={'hspace': .1},
-                                 squeeze=False)
+        fig, axes = plt.subplots(len(self.detector_names), layout='compressed',
+                                 sharex=True, sharey=True, squeeze=False)
+
         axes = axes[:, 0]
         for i, ax in enumerate(axes):
             wht_data_td = (np.fft.irfft(self.strain[i] * self.wht_filter[i])
@@ -440,18 +439,15 @@ class EventData(utils.JSONMixin):
                         NFFT=nfft, noverlap=noverlap, Fs=f_sampling,
                         xextent=(self.times[[0, -1]] - self.tcoarse),
                         scale='linear', norm=norm)
-            ax.grid()
+            ax.grid(linestyle=':')
             ax.text(.02, .95, self.detector_names[i], ha='left', va='top',
                     transform=ax.transAxes, c='w')
 
-        axes[0].set_title(self.eventname)
-        minus_tgps = f' - {self.tgps}' if self.tgps != 0 else ''
-        axes[-1].set_xlabel(rf'$t_{{\rm GPS}}{minus_tgps}$ (s)')
         axes[-1].set_xlim(xlim)
-
-        plt.figtext(0., .5, 'Frequency (Hz)', rotation=90,
-                    ha='left', va='center', fontsize='large')
-
+        fig.suptitle(self.eventname)
+        minus_tgps = f' - {self.tgps}' if self.tgps != 0 else ''
+        fig.supxlabel(rf'$t_{{\rm GPS}}{minus_tgps}$ (s)')
+        fig.supylabel('Frequency (Hz)')
         fig.colorbar(plt.cm.ScalarMappable(norm=norm), pad=.03,
                      ax=axes.tolist(), label=r'Power ($\sigma^2$)')
 
