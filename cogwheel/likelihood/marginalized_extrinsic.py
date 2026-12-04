@@ -314,15 +314,10 @@ class MarginalizedExtrinsicLikelihood(
         self._set_h_h_weights(h0_f, h0_fbin)
 
     def _set_d_h_weights(self, h0_f, h0_fbin):
-        shifts = np.exp(2j*np.pi * np.outer(self.event_data.frequencies,
-                                            self.waveform_generator.tcoarse
-                                            + self._times))  # rt
-        d_h_no_shift = np.einsum('dr,mr->mdr',
-                                 self.event_data.blued_strain,
-                                 h0_f.conj())  # mdr
-        d_h_summary = np.array(
-            [self._get_summary_weights(d_h_no_shift * shift)  # mdb
-             for shift in shifts.T])  # tmdb  # Comprehension saves memory
+        d_h = np.einsum('dr,mr->mdr',
+                        self.event_data.blued_strain, h0_f.conj())  # mdr
+        d_h_summary = self._get_timeshifted_summary_weights(
+            d_h, self.waveform_generator.tcoarse + self._times)  # tmdb
 
         self._d_h_weights = np.einsum('tmdb,mb->mtdb',
                                       d_h_summary,
