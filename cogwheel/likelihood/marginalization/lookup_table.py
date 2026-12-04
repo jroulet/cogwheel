@@ -6,7 +6,9 @@ waveforms.
 """
 from pathlib import Path
 from functools import wraps
+import os
 import textwrap
+import tempfile
 import warnings
 import numpy as np
 import scipy.special
@@ -54,11 +56,14 @@ def clear_cache_if_outdated():
     lookup tables were cached, then delete the file with the cache, this
     will force recomputing future ``LookupTable`` objects.
     """
-    if LOOKUP_TABLES_FNAME.exists():
-        cache = np.load(LOOKUP_TABLES_FNAME)
-        if cache.get(_VERSION_KEY, 0) != _VERSION:
-            warnings.warn(_VERSION_WARNING)
-            LOOKUP_TABLES_FNAME.unlink()
+    try:
+        with np.load(LOOKUP_TABLES_FNAME) as cache:
+            outdated = cache.get(_VERSION_KEY, 0) != _VERSION
+    except FileNotFoundError:
+        return
+    if outdated:
+        warnings.warn(_VERSION_WARNING)
+        LOOKUP_TABLES_FNAME.unlink(missing_ok=True)
 
 
 clear_cache_if_outdated()
@@ -163,17 +168,21 @@ class LookupTable(utils.JSONMixin):
         Note: if at some point the ``LOOKUP_TABLES_FNAME`` file gets too
         large you are free to delete it.
         """
-        load = LOOKUP_TABLES_FNAME.exists()
-        lookup_tables = np.load(LOOKUP_TABLES_FNAME) if load else {}
+        lookup_tables = {}
+        if LOOKUP_TABLES_FNAME.exists():
+            with np.load(LOOKUP_TABLES_FNAME) as cache:
+                lookup_tables = dict(cache)
 
         key = repr(self)
         if key in lookup_tables:
-            table = lookup_tables.get(key)
-        else:
-            table = np.vectorize(self._function)(dh_grid, hh_grid)
-            np.savez(LOOKUP_TABLES_FNAME,
-                     **{**lookup_tables, key: table, _VERSION_KEY: _VERSION})
+            return lookup_tables[key]
 
+        table = np.vectorize(self._function)(dh_grid, hh_grid)
+        with tempfile.NamedTemporaryFile(dir=LOOKUP_TABLES_FNAME.parent,
+                                         suffix='.npz', delete=False) as file:
+            np.savez(file,
+                     **{**lookup_tables, key: table, _VERSION_KEY: _VERSION})
+        os.replace(file.name, LOOKUP_TABLES_FNAME)  # Atomic write
         return table
 
     def __call__(self, d_h, h_h):
