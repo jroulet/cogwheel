@@ -280,7 +280,6 @@ class BaseRelativeBinning(CBCLikelihood, ABC):
         -------
         array of shape (ntimes, ..., nbin)
         """
-        print('fast')
         if not np.allclose(np.diff(times, 2), 0):
             raise ValueError('`times` must be evenly spaced.')
 
