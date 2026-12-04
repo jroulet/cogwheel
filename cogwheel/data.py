@@ -4,7 +4,7 @@ import collections
 import json
 import logging
 import pathlib
-from scipy import signal, interpolate, linalg
+from scipy import interpolate, linalg, ndimage, signal
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -134,7 +134,7 @@ class EventData(utils.JSONMixin):
         for filename, fmin_ in zip(*np.broadcast_arrays(filenames, fmin)):
             timeseries = cls._read_timeseries(filename, tgps, **kwargs)
             f_strain_whtfilter_tcoarses.append(
-                cls._get_f_strain_whtfilter_from_timeseries(
+                _get_f_strain_whtfilter_from_timeseries(
                     timeseries, tgps, t_before, t_after, wht_filter_duration,
                     fmin_, df_taper, fmax))
         (frequencies, *f_copies), strain, wht_filter, (tcoarse, *t_copies) = (
@@ -224,11 +224,12 @@ class EventData(utils.JSONMixin):
         asd = np.array([asd_func(frequencies) for asd_func in asd_funcs])
 
         real, imag = np.random.default_rng(seed).normal(
-            scale=np.sqrt(duration) / 2 * asd, size=(2,) + asd.shape)
+            scale=np.sqrt(duration) / 2 * asd, size=(2, *asd.shape))
         strain = real + 1j * imag
         strain[:, [0, -1]] = strain[:, [0, -1]].real  # Real at f = 0 & Nyquist
 
         wht_filter = highpass_filter(frequencies, fmin, df_taper) / asd
+        strain[wht_filter == 0] = 0j
         return cls(eventname, frequencies, strain, wht_filter, detector_names,
                    tgps, tcoarse)
 
@@ -297,6 +298,9 @@ class EventData(utils.JSONMixin):
                 injection[key] = np.asarray(injection[key])
         self.injection = injection
 
+    def __repr__(self):
+        return f'{self.__class__.__name__}({self.eventname})'
+
     def _set_strain(self, strain):
         self.strain = strain
         self.blued_strain = self.wht_filter**2 * self.strain
@@ -354,103 +358,6 @@ class EventData(utils.JSONMixin):
         timeseries = timeseries.crop(t_start, t_end)
         assert not any(np.isnan(timeseries))
         return timeseries
-
-    @staticmethod
-    def _get_f_strain_whtfilter_from_timeseries(
-            timeseries: gwpy.timeseries.TimeSeries, tgps: float,
-            t_before, t_after, wht_filter_duration, fmin, df_taper,
-            fmax):
-        """
-        Parameters
-        ----------
-        timeseries : `gwpy.timeseries.TimeSeries`
-            Object containing single-detector data. Needs to be long
-            enough to measure the PSD with the Welch method.
-
-        tgps : float
-            GPS time of event.
-
-        t_before, t_after : float
-            Number of seconds of valid data (i.e. without edge effects)
-            to keep before/after `tgps`. The total segment of data will
-            have extra duration of ``wht_filter_duration / 2`` seconds
-            to either side.
-
-        wht_filter_duration : float
-            Desired impulse response length of the whitening filter (s).
-            Note: the whitening filter will only be approximately FIR.
-            This is also the duration of each chunk in which the
-            individual PSDs are measured for Welch, and the extent of
-            the tapering in time-domain (s).
-
-        fmin : float
-            Minimum frequency at which the whitening filter will have
-            support (Hz). It is important for performance.
-
-        df_taper : float
-            Whitening filter is highpassed. See ``highpass_filter``.
-
-        fmax : float
-            Desired Nyquist frequency (Hz), half the sampling frequency.
-        """
-        if (wht_filter_duration / timeseries.dt.value) % 2 != 0:
-            raise NotImplementedError(
-                'Make `wht_filter_duration` an even multiple of `dt`.')
-
-        timeseries = timeseries.detrend()
-
-        segment_duration = wht_filter_duration + t_before + t_after
-        tcoarse = wht_filter_duration / 2 + t_before
-        t_start = tgps - tcoarse
-        segment = timeseries.pad(int(segment_duration / timeseries.dt.value)
-                                ).crop(t_start, t_start + segment_duration)
-
-        rfftfreq = np.fft.rfftfreq(len(segment), timeseries.dt.value)
-        i_max = np.searchsorted(rfftfreq, fmax) + 1
-        rfftfreq_down = rfftfreq[:i_max]
-
-        # Construct whitening filter
-        measured_asd = timeseries.asd(wht_filter_duration,
-                                      overlap=wht_filter_duration/2,
-                                      method='median', window='hann')
-        asd = measured_asd.interpolate(1 / segment_duration).value[:i_max]
-
-        highpass = highpass_filter(rfftfreq_down, fmin, df_taper)
-        raw_wht_filter_td = np.fft.irfft(highpass / asd)
-
-        window_fir = signal.windows.tukey(
-            int(wht_filter_duration * 2 * fmax), .1)
-        window_fir_padded_shifted = np.fft.fftshift(
-            np.pad(window_fir, (len(raw_wht_filter_td)-len(window_fir)) // 2))
-
-        # Whitening filter will be exactly 0 below fmin,
-        # approximately FIR, exactly zero phase:
-        wht_filter = highpass * np.fft.rfft(
-            window_fir_padded_shifted * raw_wht_filter_td).real
-
-        # Taper and downsample data
-        ntaper = int(wht_filter_duration / 2 / segment.dt.value)
-        taper = np.sin(np.linspace(0, np.pi/2, ntaper))**2
-        first_valid_ind, last_valid_ind = np.where(segment.value)[0][[0, -1]]
-        i_event = np.searchsorted(segment.times.value, tgps)
-        if (first_valid_ind + ntaper > i_event
-                or last_valid_ind - ntaper < i_event):
-            raise DataError('Event too close to the edge of valid data. '
-                            'Consider reducing `wht_filter_duration`')
-
-        segment[first_valid_ind : first_valid_ind+ntaper] *= taper
-        segment[last_valid_ind-ntaper+1 : last_valid_ind+1] *= taper[::-1]
-
-        data_fd = np.fft.rfft(segment.value)
-
-        data_fd_down = data_fd[:i_max] * rfftfreq_down[-1] / rfftfreq[-1]
-        data_fd_down[-1] = data_fd_down[-1].real
-
-        # Multiply by dt because the rest of the code uses the
-        # convention of the continuous Fourier transform:
-        data_fd_down /= 2 * fmax
-
-        return rfftfreq_down, data_fd_down, wht_filter, tcoarse
 
     def inject_signal(self, par_dic, approximant):
         """
@@ -521,10 +428,9 @@ class EventData(utils.JSONMixin):
         f_sampling = 2 * self.fbounds[1]
 
         norm = plt.Normalize(0, vmax)
-        fig, axes = plt.subplots(len(self.detector_names),
-                                 sharex=True, sharey=True,
-                                 gridspec_kw={'hspace': .1},
-                                 squeeze=False)
+        fig, axes = plt.subplots(len(self.detector_names), layout='compressed',
+                                 sharex=True, sharey=True, squeeze=False)
+
         axes = axes[:, 0]
         for i, ax in enumerate(axes):
             wht_data_td = (np.fft.irfft(self.strain[i] * self.wht_filter[i])
@@ -533,18 +439,15 @@ class EventData(utils.JSONMixin):
                         NFFT=nfft, noverlap=noverlap, Fs=f_sampling,
                         xextent=(self.times[[0, -1]] - self.tcoarse),
                         scale='linear', norm=norm)
-            ax.grid()
+            ax.grid(linestyle=':')
             ax.text(.02, .95, self.detector_names[i], ha='left', va='top',
                     transform=ax.transAxes, c='w')
 
-        axes[0].set_title(self.eventname)
-        minus_tgps = f' - {self.tgps}' if self.tgps != 0 else ''
-        axes[-1].set_xlabel(rf'$t_{{\rm GPS}}{minus_tgps}$ (s)')
         axes[-1].set_xlim(xlim)
-
-        plt.figtext(0., .5, 'Frequency (Hz)', rotation=90,
-                    ha='left', va='center', fontsize='large')
-
+        fig.suptitle(self.eventname)
+        minus_tgps = f' - {self.tgps}' if self.tgps != 0 else ''
+        fig.supxlabel(rf'$t_{{\rm GPS}}{minus_tgps}$ (s)')
+        fig.supylabel('Frequency (Hz)')
         fig.colorbar(plt.cm.ScalarMappable(norm=norm), pad=.03,
                      ax=axes.tolist(), label=r'Power ($\sigma^2$)')
 
@@ -672,7 +575,9 @@ class EventData(utils.JSONMixin):
             {'H': [(t_start_0, t_end_0), (t_start_1, t_end_1)]}
             Times are expressed in seconds from ``.tgps``.
             See ``EventData.suggest_inpaint_times`` to generate
-            automatically.
+            automatically. If t_start > t_end, the hole wraps around,
+            useful to inpaint both edges with a single hole, which is
+            more efficient.
 
         Returns
         -------
@@ -682,35 +587,19 @@ class EventData(utils.JSONMixin):
         --------
         EventData.suggest_inpaint_times
         """
-        for pairs in inpaint_times_by_det.values():
-            for left, right in pairs:
-                if left >= right:
-                    raise ValueError('Provide sorted pairs')
-
         filled_strain = self.strain.copy()
-        times = self.times - self.tcoarse
-
         for detector_name, inpaint_times in inpaint_times_by_det.items():
             i_det = self.detector_names.index(detector_name)
-            strain_td = np.fft.irfft(self.strain[i_det], n=len(times))
-
-            if len(inpaint_times) == 1:
-                leftind, rightind = np.searchsorted(times, inpaint_times[0])
-                data_filled = fill_hole_consecutive(
-                    strain_td, leftind, rightind, self.wht_filter[i_det])
-            else:
-                mask = np.full(len(self.times), True)
-                for t_start, t_end in inpaint_times:
-                    mask[(times > t_start) & (times < t_end)] = False
-                data_filled = fill_holes_bruteforce(
-                    strain_td, mask, self.wht_filter[i_det])
-
-            filled_strain[i_det] = np.fft.rfft(data_filled)
+            filled_strain[i_det] = inpaint(
+                self.strain[i_det], self.wht_filter[i_det],
+                [(t_start + self.tcoarse, t_end + self.tcoarse)
+                 for t_start, t_end in inpaint_times],
+                self.df)
 
         return self.reinstantiate(strain=filled_strain)
 
-    def suggest_inpaint_times(self, nfft=64, noverlap=None, vmax=20.,
-                              exclude=(-0.5, 0.1), power_drop=10.0,
+    def suggest_inpaint_times(self, nfft=64, noverlap=None, vmax=25.,
+                              exclude=(-2, 0.1), power_drop=10.0,
                               plot=True):
         """
         Identify time intervals to inpaint in each detector.
@@ -816,8 +705,257 @@ class EventData(utils.JSONMixin):
 
         return inpaint_times_by_det, event_data
 
-    def __repr__(self):
-        return f'{self.__class__.__name__}({self.eventname})'
+    def notch(self, notch_freqs_by_det: dict, df_taper=.5):
+        """
+        Set the whitening filter to 0 in frequency bands, useful to
+        mitigate lines that the whitening filter does not suppress.
+
+        Parameters
+        ----------
+        notch_freqs_by_det : dict
+            Dictionary with frequency bands to notch by detector. Keys
+            are detector names, values are lists of (f_low, f_high)
+            pairs (Hz), e.g. {'V': [(249., 251.), (299., 301.)]}.
+            See ``EventData.suggest_notch_frequencies``.
+
+        df_taper : float
+            Width (Hz) of the sin^2 edges of each notch.
+
+        Returns
+        -------
+        EventData : Instance with the notched whitening filter.
+        """
+        wht_filter = self.wht_filter.copy()
+        for detector_name, bands in notch_freqs_by_det.items():
+            i_det = self.detector_names.index(detector_name)
+            wht_filter[i_det] *= notch_filter(self.frequencies, bands,
+                                              df_taper)
+        return self.reinstantiate(wht_filter=wht_filter)
+
+    def suggest_notch_frequencies(self, t_chunk=2., threshold=3.,
+                                  df_pad=.5):
+        """
+        Identify frequency bands to notch in each detector.
+
+        Bands are identified where the median over time chunks of the
+        power of whitened data exceeds `threshold` times its
+        expectation. The median makes this insensitive to glitches and
+        to the signal, which are short.
+
+        Parameters
+        ----------
+        t_chunk : float
+            Duration (s) of the chunks, sets the frequency resolution.
+
+        threshold : float
+            Excess median power that triggers a notch.
+
+        df_pad : float
+            Each band is widened by this (Hz) on either side.
+
+        Returns
+        -------
+        notch_freqs_by_det : dict
+            Can be passed to ``EventData.notch``.
+        """
+        f_sampling = 2 * self.frequencies[-1]
+        wht_data_td = self.get_whitened_td()
+        notch_freqs_by_det = {}
+        for i, detector_name in enumerate(self.detector_names):
+            frequencies, _, spectrogram = signal.spectrogram(
+                wht_data_td[i], f_sampling, window='hann',
+                nperseg=int(t_chunk * f_sampling),
+                noverlap=int(t_chunk * f_sampling) // 2, scaling='density')
+
+            # Each bin is ~exponential with mean 1, median ln 2:
+            excess = (np.median(spectrogram * f_sampling / 2, axis=1)
+                      / np.log(2))
+            supported = np.interp(frequencies, self.frequencies,
+                                  self.wht_filter[i]) > 0
+            flagged = np.where((excess > threshold) & supported)[0]
+            runs = np.split(flagged, np.where(np.diff(flagged) > 2)[0] + 1)
+            notch_freqs_by_det[detector_name] = [
+                (frequencies[run[0]] - df_pad, frequencies[run[-1]] + df_pad)
+                for run in runs if len(run)]
+        return notch_freqs_by_det
+
+    def suggest_corrections(self, plot=True, **inpaint_kwargs):
+        """
+        Suggest notches for lines, then inpaint times for glitches in
+        the notched data.
+
+        Returns
+        -------
+        notch_freqs_by_det, inpaint_times_by_det, event_data
+        """
+        notch_freqs_by_det = self.suggest_notch_frequencies()
+        inpaint_times_by_det, event_data = self.notch(
+            notch_freqs_by_det).suggest_inpaint_times(plot=plot,
+                                                      **inpaint_kwargs)
+        return notch_freqs_by_det, inpaint_times_by_det, event_data
+
+
+def _get_f_strain_whtfilter_from_timeseries(
+        timeseries: gwpy.timeseries.TimeSeries, tgps: float,
+        t_before=16., t_after=16., wht_filter_duration=32.,
+        fmin=15., df_taper=1., fmax=1024., t_gap_taper=1.):
+    """
+    Parameters
+    ----------
+    timeseries : `gwpy.timeseries.TimeSeries`
+        Object containing single-detector data. Needs to be long enough
+        to measure the PSD with the Welch method.
+
+    tgps : float
+        GPS time of event.
+
+    t_before, t_after : float
+        Number of seconds of correctly blued data to keep before/after
+        `tgps`. The segment has an extra ``1.5 * wht_filter_duration``
+        seconds to either side: the outer ``wht_filter_duration / 2`` is
+        tapered, and the next ``wht_filter_duration`` is the reach of
+        the bluing filter. Missing data that is too close to the event
+        is inpainted.
+
+    wht_filter_duration : float
+        Desired impulse response length of the whitening filter (s),
+        will be ``wht_filter_duration / 2`` seconds to either side.
+        Note: the whitening filter will only be approximately FIR.
+        This is also the duration of each chunk in which the individual
+        PSDs are measured for Welch, and twice the extent of the
+        tapering in time-domain (s).
+
+    fmin : float
+        Minimum frequency at which the whitening filter will have
+        support (Hz). It is important for performance.
+
+    df_taper : float
+        Whitening filter is highpassed. See ``highpass_filter``.
+
+    fmax : float
+        Desired Nyquist frequency (Hz), half the sampling frequency.
+
+    t_gap_taper : float
+        If valid data starts or ends inside the segment, leaving less
+        than this (s) of the tapering region, the edge of valid data
+        gets a taper of this duration and everything beyond it is
+        inpainted after downsampling.
+    """
+    if (wht_filter_duration / timeseries.dt.value) % 2 != 0:
+        raise NotImplementedError(
+            'Make `wht_filter_duration` an even multiple of `dt`.')
+
+    timeseries = timeseries.detrend()
+
+    segment_duration = t_before + t_after + 3 * wht_filter_duration
+    tcoarse = t_before + 1.5 * wht_filter_duration
+    t_start = tgps - tcoarse
+    segment = timeseries.pad(int(segment_duration / timeseries.dt.value)
+                            ).crop(t_start, t_start + segment_duration)
+
+    rfftfreq = np.fft.rfftfreq(len(segment), timeseries.dt.value)
+    i_max = np.searchsorted(rfftfreq, fmax) + 1
+
+    wht_filter = _whitening_filter(
+        timeseries, rfftfreq[:i_max], wht_filter_duration, fmin, df_taper)
+    hole = _taper_edges(segment, wht_filter_duration / 2, t_gap_taper)
+
+    # Downsample. Multiply by dt because the rest of the code uses
+    # the convention of the continuous Fourier transform:
+    data_fd = np.fft.rfft(segment.value)
+    data_fd_down = data_fd[:i_max] * rfftfreq[i_max-1] / rfftfreq[-1]
+    data_fd_down[-1] = data_fd_down[-1].real
+    data_fd_down /= 2 * fmax
+
+    if hole:
+        dt = segment.dt.value
+        data_fd_down = inpaint(data_fd_down, wht_filter,
+                               [(hole[0] * dt, hole[1] * dt)], rfftfreq[1])
+
+    return rfftfreq[:i_max], data_fd_down, wht_filter, tcoarse
+
+def _whitening_filter(timeseries, frequencies, wht_filter_duration,
+                      fmin, df_taper):
+    """
+    Whitening filter on `frequencies` (an rfft grid up to fmax), from
+    the Welch ASD of `timeseries`. It is exactly 0 below `fmin`,
+    approximately FIR, exactly zero phase.
+    """
+    measured_psd = timeseries.psd(wht_filter_duration,
+                                  overlap=wht_filter_duration/2,
+                                  method='median', window='hann')
+    n_chunks = int(timeseries.duration.value / (wht_filter_duration / 2)) - 1
+    smooth_psd = _smooth_continuum(measured_psd.value, n_chunks,
+                                   n_smooth=2*int(wht_filter_duration/4) + 1)
+    psd = np.interp(frequencies, measured_psd.frequencies.value, smooth_psd)
+
+    highpass = highpass_filter(frequencies, fmin, df_taper)
+    raw_wht_filter_td = np.fft.irfft(highpass / np.sqrt(psd))
+
+    window_fir = signal.windows.tukey(
+        int(wht_filter_duration * 2 * frequencies[-1]), .1)
+    window_fir_padded_shifted = np.fft.fftshift(
+        np.pad(window_fir, (len(raw_wht_filter_td)-len(window_fir)) // 2))
+
+    return highpass * np.fft.rfft(
+        window_fir_padded_shifted * raw_wht_filter_td).real
+
+
+def _smooth_continuum(psd, n_chunks, n_smooth, n_sigma=5.):
+    """
+    Replace `psd` by a running mean over `n_smooth` bins, except at
+    lines (bins more than `n_sigma` standard deviations above the
+    running median).
+    """
+    # std of a median of an exponential rescaled to unit mean
+    sigma = 1 / (np.log(2) * np.sqrt(n_chunks))
+    reference = ndimage.median_filter(psd, n_smooth, mode='nearest')
+    ratio = psd / reference  # O(1), so running sums are accurate
+    lines = ndimage.binary_dilation(ratio > 1 + n_sigma * sigma, iterations=2)
+    weights = (~lines).astype(float)
+    numerator = ndimage.uniform_filter1d(ratio * weights, n_smooth,
+                                         mode='nearest')
+    denominator = ndimage.uniform_filter1d(weights, n_smooth, mode='nearest')
+    continuum = reference * np.divide(numerator, denominator,
+                                      out=np.ones_like(psd),
+                                      where=denominator > 0)
+    return np.where(lines, psd, continuum)
+
+
+def _taper_edges(segment, t_taper, t_gap_taper):
+    """
+    Taper `segment` in place, at its outer `t_taper` or at the part of
+    it with valid data. If too little of it has data, use a taper of
+    `t_gap_taper` at the edge of valid data instead.
+
+    Returns
+    -------
+    () if no inpainting is needed, otherwise (start, end) indices of
+    the hole to inpaint, with start > end if it wraps around.
+    """
+    nseg = len(segment)
+    ntaper = int(t_taper / segment.dt.value)
+    ngap = int(t_gap_taper / segment.dt.value)
+    first_valid_ind, last_valid_ind = np.where(segment.value)[0][[0, -1]]
+
+    n_before = ntaper - first_valid_ind
+    n_after = last_valid_ind + 1 - (nseg - ntaper)
+    gap_before = n_before < ngap
+    gap_after = n_after < ngap
+    if gap_before:
+        n_before = ngap
+    if gap_after:
+        n_after = ngap
+
+    segment[first_valid_ind : first_valid_ind+n_before] *= np.sin(
+        np.linspace(0, np.pi/2, n_before))**2
+    segment[last_valid_ind+1-n_after : last_valid_ind+1] *= np.sin(
+        np.linspace(0, np.pi/2, n_after))[::-1]**2
+
+    if not (gap_before or gap_after):
+        return ()
+    return (last_valid_ind + 1 - n_after if gap_after else 0,
+            first_valid_ind + n_before if gap_before else 0)
 
 
 def highpass_filter(frequencies, fmin=15., df_taper=1.):
@@ -958,7 +1096,7 @@ def _fetch_open_data(detector_name, tgps, interval, **kwargs):
     except* ValueError:
         # This detector has no data for the whole range.
         # Attempt downloading only the file that contains ``tgps``.
-        # Assume file boundaries ocurr at multiples of 4096 s GPS time.
+        # Assume file boundaries occur at multiples of 4096 s GPS time.
         t_lower = int(tgps) // 4096 * 4096
         t_upper = t_lower + 4096
         start, end = np.clip((start, end), t_lower, t_upper)
@@ -966,6 +1104,61 @@ def _fetch_open_data(detector_name, tgps, interval, **kwargs):
             ifo, start, end, **kwargs)
 
     return timeseries
+
+
+def inpaint(strain, wht_filter, hole_times, df):
+    """
+    Inpaint single-detector frequency-domain strain.
+
+    Parameters
+    ----------
+    strain : 1d complex array
+        Frequency-domain strain on an rfft grid starting at 0, with
+        spacing `df`.
+
+    wht_filter : 1d float array
+        Whitening filter on the same grid. Only frequencies where it is
+        nonzero are modified.
+
+    hole_times : sequence of (t_start, t_end) pairs
+        Times (s) to inpaint, relative to the first time-domain sample.
+        Holes are expanded outward to whole samples. If
+        t_start > t_end, the hole wraps around the periodic segment.
+
+    df : float
+        Frequency resolution (Hz).
+
+    Returns
+    -------
+    1d complex array, inpainted strain.
+
+    See Also
+    --------
+    fill_hole_consecutive
+    fill_holes_bruteforce
+    """
+    if not hole_times:
+        return strain.copy()
+
+    nfft = 2 * (len(strain) - 1)
+    dt = 1 / (nfft * df)
+    holes = [(int(np.floor(t_start / dt + 1e-6)) % nfft,
+              int(np.ceil(t_end / dt - 1e-6)) % nfft)
+             for t_start, t_end in hole_times]
+
+    band = wht_filter != 0
+    strain_td = np.fft.irfft(strain * band, n=nfft)
+    if len(holes) == 1:
+        filled = fill_hole_consecutive(strain_td, *holes[0], wht_filter)
+    else:
+        mask = np.full(nfft, True)
+        for leftind, rightind in holes:
+            mask[(leftind + np.arange((rightind - leftind) % nfft)) % nfft] = False
+        filled = fill_holes_bruteforce(strain_td, mask, wht_filter)
+
+    inpainted = strain.copy()
+    inpainted[band] = np.fft.rfft(filled)[band]
+    return inpainted
 
 
 def fill_holes_bruteforce(data, qmask, wt_filter_fd):
@@ -999,6 +1192,7 @@ def fill_holes_bruteforce(data, qmask, wt_filter_fd):
 
     # First, run the square of the whitening filter on the data
     bluing_filter = np.abs(wt_filter_fd) ** 2
+    bluing_filter += 1e-10 * bluing_filter.max()  # Regularize
     c_inv_td = np.fft.irfft(bluing_filter, n=len(data))
     c_inv_dat = np.fft.irfft(
         np.fft.rfft(filleddata) * bluing_filter, n=len(data))
@@ -1026,7 +1220,8 @@ def fill_hole_consecutive(data, leftind, rightind, wt_filter_fd):
         Time-domain strain data.
 
     leftind, rightind : int
-        Left and right index of hole.
+        Left and right index of hole. If leftind > rightind, the hole
+        wraps around. Similarly, negative indices wrap around.
 
     wt_filter_fd : float array
         Frequency domain whitening filter. Lives in the space of
@@ -1042,17 +1237,43 @@ def fill_hole_consecutive(data, leftind, rightind, wt_filter_fd):
     """
     # Copy the data and zero inside the hole
     filleddata = data.copy()
-    hole = slice(leftind, rightind)
+
+    n = len(data)
+    hole_rel = np.arange((rightind - leftind) % n)
+    hole = (leftind + hole_rel) % n
     filleddata[hole] = 0
 
     # Run the square of the whitening filter on the data
     bluing_filter = np.abs(wt_filter_fd) ** 2
-    c_inv_td = np.fft.irfft(bluing_filter, n=len(data))
-    c_inv_dat = np.fft.irfft(
-        np.fft.rfft(filleddata) * bluing_filter, n=len(data))
+    bluing_filter += 1e-10 * bluing_filter.max()  # Regularize
+    c_inv_td = np.fft.irfft(bluing_filter, n=n)
+    c_inv_dat = np.fft.irfft(np.fft.rfft(filleddata) * bluing_filter, n=n)
 
     # Shuffle the data inside the hole
     filleddata[hole] = -linalg.solve_toeplitz(
-        c_inv_td[: rightind-leftind], c_inv_dat[hole])
+        c_inv_td[hole_rel], c_inv_dat[hole])
 
     return filleddata
+
+
+def notch_filter(frequencies, bands, df_taper=.5):
+    """
+    Frequency domain filter that is 0 inside `bands` and 1 outside,
+    with sin^2 edges of width `df_taper`.
+
+    Parameters
+    ----------
+    frequencies : float 1d array
+        Frequencies (Hz).
+
+    bands : sequence of (f_low, f_high) pairs
+        Frequency bands to notch (Hz).
+
+    df_taper : float
+        Width of the frequency band over which the filter goes to 1.
+    """
+    fd_filter = np.ones(len(frequencies))
+    for f_low, f_high in bands:
+        distance = np.maximum(f_low - frequencies, frequencies - f_high)
+        fd_filter *= np.sin(np.pi / 2 * np.clip(distance / df_taper, 0, 1))**2
+    return fd_filter

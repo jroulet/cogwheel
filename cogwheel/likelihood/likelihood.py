@@ -418,16 +418,16 @@ class CBCLikelihood(utils.JSONMixin):
         """Return a new ``Figure`` with subplots for each detector."""
         fig, axes = plt.subplots(len(self.event_data.detector_names),
                                  sharex=True, sharey=True, figsize=figsize,
-                                 tight_layout=True)
+                                 layout='compressed')
         axes = np.atleast_1d(axes)
-        fig.text(.0, .54, 'Whitened Strain', rotation=90, ha='left',
-                 va='center', fontsize='large')
 
         for ax, det in zip(axes, self.event_data.detector_names):
             ax.text(.02, .95, det, ha='left', va='top', transform=ax.transAxes)
             ax.tick_params(which='both', direction='in', right=True, top=True)
 
-        plt.xlabel('Time (s)', size=12)
+        fig.suptitle(self.event_data.eventname)
+        fig.supxlabel('Time (s)')
+        fig.supylabel('Whitened Strain')
         return fig
 
     def postprocess_samples(self, samples):
