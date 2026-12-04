@@ -343,11 +343,10 @@ class ReferenceWaveformFinder(RelativeBinningLikelihood):
         """Set usual summary data plus ``_d_h_timeseries_weights``."""
         super()._set_summary()
         self._times = np.arange(*self.time_range, 2**-10)
-        shifts = np.exp(2j*np.pi * self._times.reshape(-1, 1, 1, 1)
-                        * self.event_data.frequencies)
-        d_h0_t = self.event_data.blued_strain * self._h0_f.conj() * shifts
-        self._d_h_timeseries_weights = (self._get_summary_weights(d_h0_t)
-                                        / np.conj(self._h0_fbin))
+        d_h0 = self.event_data.blued_strain * self._h0_f.conj()
+        self._d_h_timeseries_weights = (
+            self._get_timeshifted_summary_weights(d_h0, self._times)
+            / np.conj(self._h0_fbin))
 
     def _updated_intrinsic(self, mchirp, eta, chieff):
         """Return `self.par_dic_0` with updated m1, m2, s1z, s2z."""

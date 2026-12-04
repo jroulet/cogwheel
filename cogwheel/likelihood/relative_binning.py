@@ -253,7 +253,7 @@ class BaseRelativeBinning(CBCLikelihood, ABC):
         """
         # Broadcast manually
         *pre_shape, nrfft = integrand.shape
-        shape = pre_shape + [len(self.fbin)]
+        shape = (*pre_shape, len(self.fbin))
         projected_integrand = np.zeros(shape, dtype=np.complex128)
         for i, arr_f in enumerate(integrand.reshape(-1, nrfft)):
             projected_integrand[np.unravel_index(i, pre_shape)] \
@@ -261,6 +261,44 @@ class BaseRelativeBinning(CBCLikelihood, ABC):
 
         return (4 * self.event_data.df
                 * projected_integrand.dot(self._coefficients.T))
+
+    def _get_timeshifted_summary_weights(self, integrand, times):
+        """
+        Return ``_get_summary_weights(integrand * exp(2j pi f t))`` for each
+        ``t`` in ``times``, which must be evenly spaced.
+
+        Each basis spline is nonzero on a contiguous run of frequencies,
+        over which the sum against ``exp(2j pi f t)`` at evenly spaced
+        times is a chirp-z transform.
+
+        Parameters
+        ----------
+        integrand : array of shape (..., nrfft)
+        times : 1-d array of shape (ntimes,)
+
+        Returns
+        -------
+        array of shape (ntimes, ..., nbin)
+        """
+        print('fast')
+        if not np.allclose(np.diff(times, 2), 0):
+            raise ValueError('`times` must be evenly spaced.')
+
+        frequencies = self.event_data.frequencies
+        df = self.event_data.df
+        dt = times[1] - times[0]
+
+        shape = (*integrand.shape[:-1], len(self.fbin), len(times))
+        projected = np.zeros(shape, dtype=np.complex128)
+        for i_bin, spline_row in enumerate(self._basis_splines):
+            support, spline = _support(spline_row)
+            projected[..., i_bin, :] = scipy.signal.czt(
+                integrand[..., support] * spline, m=len(times),
+                w=np.exp(2j*np.pi * df * dt),
+                a=np.exp(-2j*np.pi * df * times[0])
+            ) * np.exp(2j*np.pi * frequencies[support.start] * times)
+
+        return 4 * df * np.moveaxis(projected, -1, 0).dot(self._coefficients.T)
 
     def _stall_ringdown(self, h0_f, h0_fbin):
         """
@@ -389,6 +427,16 @@ class BaseRelativeBinning(CBCLikelihood, ABC):
         """
         del metadata
         return {}
+
+
+def _support(spline_row):
+    """
+    Return ``(support, values)`` of a basis spline: the slice of the
+    FFT grid from its first to its last nonzero, and its values there.
+    """
+    columns = spline_row.indices
+    support = slice(columns.min(), columns.max() + 1)
+    return support, spline_row[:, support].toarray()[0]
 
 
 class BaseLinearFree(BaseRelativeBinning):
