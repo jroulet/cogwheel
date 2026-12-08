@@ -208,10 +208,7 @@ def real_matmul(a, b):
     """
     Return real part of complex matrix multiplication.
 
-    Same as `(a @ b).real` but faster: a single real matrix product
-    ``[Re a, Im a] @ [Re b; -Im b]`` over the stacked last axis of `a`
-    and first axis of `b` (~3.5x faster than two products for the small
-    inner dimensions used in the coherent score).
+    Same as `(a @ b).real` but faster.
     Note, `b` is not conjugated by this function.
     """
     a = np.asarray(a)

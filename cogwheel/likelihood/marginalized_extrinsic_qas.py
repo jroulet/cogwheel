@@ -91,25 +91,15 @@ class MarginalizedExtrinsicLikelihoodQAS(
             self._set_h_h_weights(h0_f, h0_fbin)
 
     def _set_d_h_weights(self, h0_f, h0_fbin):
-        shifts = np.exp(2j*np.pi * np.outer(self.event_data.frequencies,
-                                            self.waveform_generator.tcoarse
-                                            + self._times))  # rt
-
-        d_h_no_shift = self.event_data.blued_strain * h0_f.conj()  # dr
-        d_h_summary = np.array(
-            [self._get_summary_weights(d_h_no_shift * shift)  # db
-             for shift in shifts.T])  # tdb  # Comprehension saves memory
-
-        self._d_h_weights = np.einsum('tdb,b->tdb',
-                                      d_h_summary,
-                                      1 / h0_fbin.conj())  # mptdb
+        self._d_h_weights = self._get_timeshifted_summary_weights(
+            self.event_data.blued_strain * h0_f.conj(),
+            self.waveform_generator.tcoarse + self._times
+        ) / h0_fbin.conj()  # tdb
 
     def _set_h_h_weights(self, h0_f, h0_fbin):
-        h0_h0 = np.einsum('r,dr->dr',
-                          utils.abs_sq(h0_f),
-                          self.event_data.wht_filter ** 2)  # dr
-        self._h_h_weights = (self._get_summary_weights(h0_h0).real
-                             / utils.abs_sq(h0_fbin))  # db
+        self._h_h_weights = self._get_summary_weights(
+            utils.abs_sq(h0_f) * self.event_data.wht_filter ** 2
+        ).real / utils.abs_sq(h0_fbin)  # db
 
     def _get_dh_hh_timeshift(self, par_dic):
         (h_b, _), timeshift = self._get_linearfree_hplus_hcross_dt(
