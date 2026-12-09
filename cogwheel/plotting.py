@@ -1,7 +1,6 @@
 """Basic corner plots."""
 
 import itertools
-from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Union
 import scipy.interpolate
@@ -16,35 +15,106 @@ from cogwheel import utils
 
 
 class LatexLabels(dict):
-    """
+    r"""
     Helper class for plotting parameter labels.
+
+    Maps parameter names to LaTeX labels, and keeps track of their
+    units in the ``units`` dict. Units can be given either separately,
+    via the `units` argument, or together with the label as a
+    ``(label, unit)`` tuple. Passing just a label string preserves
+    whatever unit was previously registered for that parameter; passing
+    an empty unit removes it.
 
     Examples
     --------
-    >>> labels = LatexLabels(labels={'m': '$m$', 'theta': r'$\theta$'},
-    ...                      units={'m': 'kg'})
+    >>> labels = LatexLabels({'m': ('$m$', 'kg'), 'theta': r'$\theta$'})
     >>> labels['m']
     '$m$'
-    >>> labels.units['m']
-    'kg'
-    >>> labels.units['theta']
-    ''
+    >>> labels.units
+    {'m': 'kg'}
     >>> labels.with_units('m')
     '$m$ (kg)'
     >>> labels.with_units('theta')
     '$\\theta$'
     >>> labels.with_units('x')
     'x'
+    >>> labels['m'] = '$M$'  # Keeps the unit
+    >>> labels.with_units('m')
+    '$M$ (kg)'
+    >>> LatexLabels({'v': '$v$'}, units={'v': 'm/s'}).with_units('v')
+    '$v$ (m/s)'
     """
     def __init__(self, labels: dict = None, units: dict = None):
-        super().__init__(labels or {})
+        """
+        Parameters
+        ----------
+        labels : dict, optional
+            Maps parameter names to either a LaTeX label string or a
+            ``(label, unit)`` tuple.
 
-        self.units = defaultdict(str, units or {})
+        units : dict, optional
+            Maps parameter names to units. Tuples in `labels` take
+            precedence over this.
+        """
+        super().__init__()
+        self.units = {par: unit for par, unit in (units or {}).items()
+                      if unit}
+
+        self.update(labels or {})
+
+    def __setitem__(self, par, value):
+        if isinstance(value, (tuple, list)):
+            try:
+                label, unit = value
+            except ValueError as err:
+                raise ValueError(
+                    f'Expected a label string or a (label, unit) tuple for '
+                    f'{par!r}, got {value!r}.') from err
+            if unit:
+                self.units[par] = unit
+            else:
+                self.units.pop(par, None)
+        else:
+            label = value
+        super().__setitem__(par, label)
+
+    def update(self, other=(), /, **kwargs):
+        """
+        Update labels, accepting label strings or ``(label, unit)``
+        tuples as values. If `other` is a ``LatexLabels`` instance,
+        its units are also copied.
+        """
+        if isinstance(other, LatexLabels):
+            # Units of parameters without a label:
+            self.units.update({par: unit for par, unit in other.units.items()
+                               if par not in other})
+            other = {par: (label, other.units.get(par, ''))
+                     for par, label in other.items()}
+
+        for par, value in dict(other, **kwargs).items():
+            self[par] = value
+
+    def copy(self):
+        """Return a copy, including the units."""
+        new = type(self)()
+        new.update(self)
+        return new
+
+    def __or__(self, other):
+        if not isinstance(other, dict):
+            return NotImplemented
+        new = self.copy()
+        new.update(other)
+        return new
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
 
     def with_units(self, par):
         """Return string of the form '{label} ({unit})'."""
-        if self.units[par]:
-            return self[par] + f' ({self.units[par]})'
+        if unit := self.units.get(par):
+            return self[par] + f' ({unit})'
         return self[par]
 
     def __missing__(self, par):
@@ -52,6 +122,14 @@ class LatexLabels(dict):
             label = self[par.removeprefix('folded_')]
             return rf'{label}$^{{\rm folded}}$'.replace('$$', '')
         return par
+
+
+DEFAULT_LATEX_LABELS = LatexLabels()
+"""
+Default labels used by all corner plots. Register custom labels for the
+rest of the session with e.g. ``DEFAULT_LATEX_LABELS.update({'m': ('$m$',
+'kg')})``.
+"""
 
 
 # ----------------------------------------------------------------------
@@ -289,7 +367,7 @@ class CornerPlot:
     --------
     MultiCornerPlot
     """
-    DEFAULT_LATEX_LABELS = LatexLabels()
+    DEFAULT_LATEX_LABELS = DEFAULT_LATEX_LABELS
     MARGIN_INCHES = .8
 
     def __init__(self, samples: pd.DataFrame, params=None,
@@ -314,8 +392,10 @@ class CornerPlot:
             the samples. Pass `None` to ignore, if you have a column
             named 'weights' that is not to be interpreted as weights.
 
-        latex_labels : LatexLabels
-            Maps column names to latex strings and assigns units.
+        latex_labels : dict or LatexLabels, optional
+            Maps column names to LaTeX label strings or to
+            ``(label, unit)`` tuples. These are combined with (and take
+            precedence over) the defaults in ``DEFAULT_LATEX_LABELS``.
 
         **plotstyle_kwargs
             Passed to ``PlotStyle`` constructor, ignored if `plotstyle`
@@ -378,7 +458,7 @@ class CornerPlot:
             0 (default) includes all samples.
         """
         self.samples = samples.dropna()
-        self.latex_labels = latex_labels or self.DEFAULT_LATEX_LABELS
+        self.latex_labels = self.DEFAULT_LATEX_LABELS | (latex_labels or {})
         self.plotstyle = plotstyle or PlotStyle(**plotstyle_kwargs)
         self.weights_col = weights_col
         self.params = params or [col for col in samples if col != weights_col]
@@ -584,7 +664,7 @@ class CornerPlot:
             # Set subplot title
             ax.set_title((self.latex_labels[par] + '${}={}$'
                           + latex_val_err(median, np.subtract(median, span))
-                          + self.latex_labels.units[par]),
+                          + self.latex_labels.units.get(par, '')),
                          loc='left')
 
         # Set plot limits

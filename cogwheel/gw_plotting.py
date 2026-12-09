@@ -1,25 +1,35 @@
-"""
+r"""
 Corner plots with default gravitational-wave related labels.
 
-Provide classes ``CornerPlot`` and ``MultiCornerPlot`` similar to those
-in the ``cogwheel.plotting`` module except they have gravitational-wave-
-specific defaults for LaTeX labels.
+Importing this module registers gravitational-wave-specific LaTeX
+labels (and units) in ``cogwheel.plotting.DEFAULT_LATEX_LABELS``, so
+they are used by all corner plots. To register additional labels for
+the session, update that dict, e.g.::
+
+    plotting.DEFAULT_LATEX_LABELS.update(
+        {'mchirp': (r'$\mathcal{M}$', r'M$_\odot$')})
+
+``CornerPlot`` and ``MultiCornerPlot`` are re-exported from
+``cogwheel.plotting`` for backward compatibility.
 """
 from cogwheel import plotting
+from cogwheel.plotting import CornerPlot, MultiCornerPlot
+
+__all__ = ['CornerPlot', 'MultiCornerPlot']
 
 _LABELS = {
     # Mass
-    'mchirp': r'$\mathcal{M}^{\rm det}$',
+    'mchirp': (r'$\mathcal{M}^{\rm det}$', r'M$_\odot$'),
     'lnq': r'$\ln q$',
     'q': r'$q$',
     'eta': r'$\eta$',
-    'm1': r'$m_1^{\rm det}$',
-    'm2': r'$m_2^{\rm det}$',
-    'mtot': r'$M_{\rm tot}^{\rm det}$',
-    'm1_source': r'$m_1^{\rm src}$',
-    'm2_source': r'$m_2^{\rm src}$',
-    'mtot_source': r'$M_{\rm tot}^{\rm src}$',
-    'mchirp_source': r'$\mathcal{M}^{\rm src}$',
+    'm1': (r'$m_1^{\rm det}$', r'M$_\odot$'),
+    'm2': (r'$m_2^{\rm det}$', r'M$_\odot$'),
+    'mtot': (r'$M_{\rm tot}^{\rm det}$', r'M$_\odot$'),
+    'm1_source': (r'$m_1^{\rm src}$', r'M$_\odot$'),
+    'm2_source': (r'$m_2^{\rm src}$', r'M$_\odot$'),
+    'mtot_source': (r'$M_{\rm tot}^{\rm src}$', r'M$_\odot$'),
+    'mchirp_source': (r'$\mathcal{M}^{\rm src}$', r'M$_\odot$'),
     'l1': r'$\Lambda_1$',
     'l2': r'$\Lambda_2$',
     'mu1': r'$\mu_1$',
@@ -53,8 +63,9 @@ _LABELS = {
     's2phi': r'$\phi_{s2}$',
     'chip': r'$\chi_\mathrm{p}$',
     # Distance
-    'd_hat': r'$\hat{d}$',
-    'd_luminosity': r'$d_L$',
+    'd_hat': (r'$\hat{d}$',
+              r'$\frac{\rm{Mpc}}{M_{\odot}^{5/6}}$'),
+    'd_luminosity': (r'$d_L$', 'Mpc'),
     'z': r'$z$',
     # Orientation
     'phi_linfree': r'$\phi_{\rm LF}$',
@@ -77,10 +88,10 @@ _LABELS = {
     'thetanet': r'$\theta_{\rm net}$',
     'phinet': r'$\phi_{\rm net}$',
     # Time
-    't_refdet': r'$t_{\rm ref\,det}$',
-    'tc': r'$t_c$',
-    't_geocenter': r'$t_{\rm ⴲ}$',
-    't_linfree': r'$t_{\rm LF}$',
+    't_refdet': (r'$t_{\rm ref\,det}$', 's'),
+    'tc': (r'$t_c$', 's'),
+    't_geocenter': (r'$t_{\rm ⴲ}$', 's'),
+    't_linfree': (r'$t_{\rm LF}$', 's'),
     # Likelihood
     'lnl': r'$\ln \mathcal{L}$',
     'lnl_H': r'$\ln \mathcal{L}_H$',
@@ -91,20 +102,4 @@ _LABELS = {
     'n_effective': r'$n_{\rm eff}$'
     }
 
-_UNITS = (dict.fromkeys(['mchirp', 'm1', 'm2', 'mtot', 'mtot_source',
-                         'm1_source', 'm2_source', 'mchirp_source'],
-                        r'M$_\odot$')
-          | dict.fromkeys(['t_refdet', 'tc', 't_geocenter', 't_linfree'], 's')
-          | {'d_hat': r'$\frac{\rm{Mpc}}{M_{\odot}^{5/6}}$',
-             'd_luminosity': 'Mpc',}
-         )
-
-
-class CornerPlot(plotting.CornerPlot):
-    """Has default latex labels for gravitational wave parameters."""
-    DEFAULT_LATEX_LABELS = plotting.LatexLabels(_LABELS, _UNITS)
-
-
-class MultiCornerPlot(plotting.MultiCornerPlot):
-    """Has default latex labels for gravitational wave parameters."""
-    corner_plot_cls = CornerPlot
+plotting.DEFAULT_LATEX_LABELS.update(_LABELS)
